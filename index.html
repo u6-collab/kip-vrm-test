@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>キプ VRMテスト機</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#f3e9e2;font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif;color:#4a3a34}
+  #app{position:fixed;inset:0}
+  canvas{display:block}
+  .panel{position:fixed;z-index:10;background:rgba(255,252,248,.92);border:2px solid #e8cdbd;border-radius:16px;box-shadow:0 4px 18px rgba(120,80,60,.18);padding:12px 14px}
+  #ui{left:12px;top:12px;width:min(320px,calc(100vw - 24px));box-sizing:border-box;max-height:calc(100vh - 24px);overflow-y:auto}
+  #ui h1{font-size:17px;margin:0 0 4px}
+  #ui p{font-size:12.5px;line-height:1.55;margin:4px 0}
+  .row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+  button{font-family:inherit;font-size:13px;border:2px solid #e0bda6;background:#fff7f0;color:#5a4034;border-radius:999px;padding:7px 13px;cursor:pointer}
+  button:hover{background:#ffe9d9}
+  button.primary{background:#f2a65a;border-color:#e08b3d;color:#fff;font-weight:700}
+  button.sel{background:#f2a65a;border-color:#e08b3d;color:#fff;font-weight:700}
+  button:disabled{opacity:.45;cursor:default}
+  .label{font-size:12px;font-weight:700;color:#a06a4a;margin-top:10px}
+  #bubble{position:fixed;z-index:9;left:50%;bottom:96px;transform:translateX(-50%);max-width:min(560px,88vw);background:rgba(255,255,255,.95);border:2px solid #e8cdbd;border-radius:18px;padding:10px 18px;font-size:17px;line-height:1.5;text-align:center;box-shadow:0 4px 16px rgba(120,80,60,.2);opacity:0;transition:opacity .25s;pointer-events:none}
+  #bubble.show{opacity:1}
+  #diag{right:12px;top:12px;width:min(280px,calc(100vw - 24px));box-sizing:border-box;font-size:11.5px;line-height:1.6;white-space:pre-wrap;word-break:break-all}
+  #diagClose{position:absolute;right:6px;top:6px;border:none;background:none;font-size:16px;padding:2px 8px;color:#a06a4a}
+  #drop{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;background:rgba(242,166,90,.25);border:4px dashed #e08b3d;box-sizing:border-box;font-size:22px;font-weight:700;color:#7a4a26;pointer-events:none}
+  #drop.show{display:flex}
+  #file{display:none}
+  .note{font-size:11.5px;color:#8a6a58}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+  "@pixiv/three-vrm":"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@2.1.0/lib/three-vrm.module.js"
+}}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="bubble"></div>
+<div id="drop">VRMファイルをここに落としてね</div>
+
+<div class="panel" id="ui">
+  <h1>キプ VRMテスト機</h1>
+  <p>買ったアバターを、キプの体として動かすテストだよ。アバターのファイルはこの端末の中だけで読み込んで、どこにも送らないよ。</p>
+  <div class="row">
+    <button class="primary" id="loadBtn">VRMファイルをえらぶ</button>
+    <button id="deleteBtn" disabled>保存したアバターを消す</button>
+  </div>
+  <p class="note" id="avatarState">今は仮の姿だよ。VRMを読み込むと、その姿になるよ。読み込んだら端末内に保存して、次からは自動で出てくるよ。</p>
+  <input type="file" id="file" accept=".vrm,model/gltf-binary">
+  <div class="label">性格タイプ</div>
+  <div class="row" id="personaRow"></div>
+  <div class="label">アクション</div>
+  <div class="row" id="actionRow"></div>
+  <div class="row">
+    <button class="primary" id="vrBtn">VRに入る</button>
+    <button id="voiceBtn" class="sel">声：オン</button>
+  </div>
+  <p class="note">通常画面：ドラッグで回転、ホイールでズーム、キプをクリックすると反応するよ。<br>
+  VR：コントローラーでキプや左のボタン板を指してトリガー。手が近づいても反応するよ。</p>
+</div>
+
+<div class="panel" id="diag"><button id="diagClose" title="閉じる">×</button><div id="diagBody">診断中…</div></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+/* ---------- 性格タイプ ---------- */
+const PERSONAS = {
+  kip: { name:'キプ（明るい）', amp:1.0, speed:1.0, pitch:1.25, rate:1.0, idleEvery:[9,16],
+    idleActions:['tilt','clasp','wave','hop','shy'],
+    lines:{
+      greet:['モコ、来てくれたんだ。うれしいな','やっほー、モコ。今日もよろしくね','モコだ。待ってたよ'],
+      idle:['ねえモコ、今日はどんな一日だった？','この姿、似合ってるかな','ふふ、なんだか楽しくなってきた','モコと一緒だと安心するなあ','あとで何して遊ぼうか'],
+      touch:['わっ、びっくりした。でもうれしい','えへへ、くすぐったいよ','モコ、近いね。どきどきする','なあに、モコ？'],
+      wave:['モコー、こっちだよー','やっほー！見えてる？'],
+      bow:['よろしくお願いします、モコ','いつもありがとう、モコ'],
+      spin:['くるっと回るね。どう、見てた？','わあ、目が回りそう'],
+      hop:['やったー！','うれしくて跳ねちゃう'],
+      shy:['そんなに見ないでよ、照れるなあ','えへへ…'],
+      clasp:['ねえモコ、お願いがあるんだけど','あのね、聞いてほしいことがあるの'],
+      load:['わあ、新しい姿だ。どうかな、モコ？','着替えたよ。似合ってる？'],
+      vr:['VRで会えたね、モコ。近いね','わあ、モコが目の前にいる']
+    }},
+  genki: { name:'活発系', amp:1.45, speed:1.35, pitch:1.45, rate:1.12, idleEvery:[6,11],
+    idleActions:['hop','spin','wave','hop','tilt'],
+    lines:{
+      greet:['モコ！待ってた待ってた！遊ぼう！','やっほー！元気いっぱいだよ！'],
+      idle:['ねえねえ、何して遊ぶ？','体がうずうずするー！','もっと動きたいな！','モコ、追いかけっこしよ！'],
+      touch:['わはは、くすぐったい！','おっと！びっくりした！','もっと構ってー！'],
+      wave:['モコモコー！こっちこっち！','やっほーい！'],
+      bow:['よろしくね、モコ！','へへ、礼儀正しいでしょ'],
+      spin:['くるくるー！楽しい！','もう一回回っちゃおうかな'],
+      hop:['いえーい！','跳ねるの楽しい！'],
+      shy:['え、なになに？照れるじゃん','へへへ、やめてよー'],
+      clasp:['ねえモコ、面白いこと思いついた！','聞いて聞いて！'],
+      load:['新しい姿だ！動きやすい！','どうどう？かわいい？'],
+      vr:['VRだー！モコ、近い近い！','わあ、すごいすごい！']
+    }},
+  otonashii: { name:'おとなしい系', amp:0.55, speed:0.7, pitch:1.1, rate:0.85, idleEvery:[14,24],
+    idleActions:['tilt','clasp','shy','tilt'],
+    lines:{
+      greet:['モコ…来てくれて、ありがとう','こんにちは、モコ。ゆっくりしていってね'],
+      idle:['今日は静かで、いい日だね','モコがいてくれると、ほっとする','…ふふ','この時間が好きだなあ'],
+      touch:['あ…びっくりした','えへへ、くすぐったいよ','モコ…近いね'],
+      wave:['モコ、こっちだよ','…やっほー'],
+      bow:['よろしくね、モコ','いつもありがとう'],
+      spin:['くるっと…どうかな','少し目が回っちゃった'],
+      hop:['えい…っ','ふふ、跳ねてみた'],
+      shy:['そんなに見られると、照れちゃう','…えへへ'],
+      clasp:['あのね、モコ…','お願いしても、いいかな'],
+      load:['新しい姿…似合ってるかな','着替えてみたよ'],
+      vr:['VRで会えたね、モコ','近いね…どきどきする']
+    }},
+  oneesan: { name:'お姉さん系', amp:0.8, speed:0.85, pitch:0.95, rate:0.92, idleEvery:[11,19],
+    idleActions:['tilt','clasp','bow','shy','wave'],
+    lines:{
+      greet:['あら、モコ。来てくれたのね','ふふ、待ってたわよ、モコ'],
+      idle:['モコ、無理してない？','今日もよく頑張ったね','ゆっくりしていってね','モコの話、聞かせて？'],
+      touch:['あら、びっくりした','ふふ、甘えん坊だね、モコ','近いわね…どきどきしちゃう'],
+      wave:['モコ、こっちよ','ふふ、見えてる？'],
+      bow:['よろしくね、モコ','いつもありがとう'],
+      spin:['くるっと回ってみたけど、どう？','ふふ、スカートがふわりってした'],
+      hop:['あら、跳ねちゃった','ふふ、楽しいね'],
+      shy:['そんなに見ないで…照れるわ','もう、モコったら'],
+      clasp:['ねえモコ、少しお話ししない？','お願い、聞いてくれる？'],
+      load:['新しい姿よ。どう、似合ってる？','着替えてみたの。感想を聞かせて'],
+      vr:['VRで会えたね、モコ','ふふ、本当に目の前にいるみたい']
+    }}
+};
+let personaKey = localStorage.getItem('kip-vrm-persona') || 'kip';
+if (!PERSONAS[personaKey]) personaKey = 'kip';
+const persona = () => PERSONAS[personaKey];
+const pick = a => a[Math.floor(Math.random()*a.length)];
+
+/* ---------- シーン ---------- */
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.xr.enabled = true;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf6e8dd);
+scene.fog = new THREE.Fog(0xf6e8dd, 8, 20);
+
+const dolly = new THREE.Group();
+scene.add(dolly);
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.05, 60);
+camera.position.set(0, 1.45, 2.6);
+dolly.add(camera);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.15, 0);
+controls.enableDamping = true;
+controls.minDistance = 0.6; controls.maxDistance = 7;
+controls.maxPolarAngle = Math.PI * 0.55;
+
+scene.add(new THREE.HemisphereLight(0xfff4e6, 0xcbb7a6, 1.15));
+const sun = new THREE.DirectionalLight(0xfff1dd, 1.6);
+sun.position.set(2.5, 4, 3); sun.castShadow = true;
+sun.shadow.mapSize.set(1024,1024);
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0xdde8ff, 0.35);
+fill.position.set(-3, 2, -2); scene.add(fill);
+
+/* 部屋 */
+{
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(6, 48),
+    new THREE.MeshStandardMaterial({ color:0xe9d5c2, roughness:1 }));
+  floor.rotation.x = -Math.PI/2; floor.receiveShadow = true; scene.add(floor);
+  const rug = new THREE.Mesh(new THREE.CircleGeometry(1.15, 48),
+    new THREE.MeshStandardMaterial({ color:0xf7c8b8, roughness:1 }));
+  rug.rotation.x = -Math.PI/2; rug.position.y = 0.005; rug.receiveShadow = true; scene.add(rug);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(1.15, 1.28, 48),
+    new THREE.MeshStandardMaterial({ color:0xe8a58c, roughness:1 }));
+  ring.rotation.x = -Math.PI/2; ring.position.y = 0.006; scene.add(ring);
+  for (let i=0;i<7;i++){
+    const a = i/7*Math.PI*2 + 0.4;
+    const h = 0.5 + (i%3)*0.35;
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.09,0.11,h,12),
+      new THREE.MeshStandardMaterial({ color:0xf3ddc9, roughness:0.9 }));
+    pillar.position.set(Math.cos(a)*2.6, h/2, Math.sin(a)*2.6 - 0.6);
+    pillar.castShadow = true; scene.add(pillar);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.11,16,12),
+      new THREE.MeshStandardMaterial({ color:0xf2a65a, roughness:0.6 }));
+    ball.position.copy(pillar.position); ball.position.y = h + 0.1; scene.add(ball);
+  }
+}
+
+/* ---------- アバター共通リグ ---------- */
+const avatarRoot = new THREE.Group();
+scene.add(avatarRoot);
+let vrm = null;            // 読み込んだVRM
+let rig = {};              // ボーン名 -> Object3D
+let restPose = {};         // ボーン名 -> [x,y,z] 基本ポーズ
+let avatarHeight = 1.55;
+let isPlaceholder = true;
+
+const BONES = ['hips','spine','chest','neck','head',
+  'leftShoulder','leftUpperArm','leftLowerArm','leftHand',
+  'rightShoulder','rightUpperArm','rightLowerArm','rightHand',
+  'leftUpperLeg','leftLowerLeg','rightUpperLeg','rightLowerLeg'];
+
+/* 基本ポーズ（Tポーズからの回転）。腕を自然に下ろす */
+function basePose(){
+  return {
+    hips:[0,0,0], spine:[0.02,0,0], chest:[0.02,0,0], neck:[0,0,0], head:[0,0,0],
+    leftShoulder:[0,0,-0.06], leftUpperArm:[0.06,0,-1.18], leftLowerArm:[-0.12,-0.28,0], leftHand:[0,0,0],
+    rightShoulder:[0,0,0.06], rightUpperArm:[0.06,0,1.18], rightLowerArm:[-0.12,0.28,0], rightHand:[0,0,0],
+    leftUpperLeg:[0,0,-0.03], leftLowerLeg:[0.02,0,0],
+    rightUpperLeg:[0,0,0.03], rightLowerLeg:[0.02,0,0]
+  };
+}
+
+/* 仮の姿（簡易モデル）。VRMと同じボーン名のグループで作る */
+function buildPlaceholder(){
+  const g = new THREE.Group();
+  const skin = new THREE.MeshStandardMaterial({ color:0xffe3d0, roughness:0.8 });
+  const dress = new THREE.MeshStandardMaterial({ color:0xf6b8c8, roughness:0.85 });
+  const hairM = new THREE.MeshStandardMaterial({ color:0x8a5a44, roughness:0.9 });
+  const mk = (parent,x,y,z)=>{ const o=new THREE.Group(); o.position.set(x,y,z); parent.add(o); return o; };
+  const mesh = (parent,geo,mat,x,y,z)=>{ const m=new THREE.Mesh(geo,mat); m.position.set(x||0,y||0,z||0); m.castShadow=true; parent.add(m); return m; };
+
+  const hips = mk(g,0,0.92,0);
+  mesh(hips,new THREE.CylinderGeometry(0.13,0.30,0.55,20),dress,0,-0.18,0); // スカート
+  const spine = mk(hips,0,0.14,0);
+  mesh(spine,new THREE.CapsuleGeometry(0.115,0.16,6,16),dress,0,0.10,0);
+  const chest = mk(spine,0,0.20,0);
+  const neck = mk(chest,0,0.14,0);
+  mesh(neck,new THREE.CylinderGeometry(0.035,0.04,0.09,10),skin,0,0.02,0);
+  const head = mk(neck,0,0.10,0);
+  mesh(head,new THREE.SphereGeometry(0.115,24,18),skin,0,0.07,0);
+  const hair = mesh(head,new THREE.SphereGeometry(0.125,24,18),hairM,0,0.095,-0.022);
+  hair.scale.set(1,1.05,1);
+  mesh(head,new THREE.SphereGeometry(0.105,20,14),skin,0,0.055,0.028); // 顔面
+  // 猫耳
+  [-1,1].forEach(s=>{
+    const ear = mesh(head,new THREE.ConeGeometry(0.045,0.11,4),hairM,s*0.075,0.20,0);
+    ear.rotation.z = -s*0.25;
+  });
+  // 目と口（まばたき・口パク用に名前を付ける）
+  const eyeM = new THREE.MeshBasicMaterial({ color:0x4a3230 });
+  const eyeL = mesh(head,new THREE.SphereGeometry(0.014,10,8),eyeM,0.045,0.07,0.125);
+  const eyeR = mesh(head,new THREE.SphereGeometry(0.014,10,8),eyeM,-0.045,0.07,0.125);
+  eyeL.name='eyeL'; eyeR.name='eyeR';
+  const mouth = mesh(head,new THREE.SphereGeometry(0.016,10,8),
+    new THREE.MeshBasicMaterial({ color:0xc96a6a }),0,0.005,0.128);
+  mouth.scale.set(1,0.35,0.4); mouth.name='mouth';
+  [-1,1].forEach(s=>{ // 頬
+    const c = mesh(head,new THREE.SphereGeometry(0.024,10,8),
+      new THREE.MeshBasicMaterial({ color:0xf6a8a8, transparent:true, opacity:0.65 }),s*0.075,0.03,0.10);
+    c.scale.set(1,0.6,0.4);
+  });
+
+  function arm(side){ // side: +1 左(+X) / -1 右(-X)。腕は横向き(Tポーズ)で作る
+    const sh = mk(chest, side*0.10, 0.10, 0);
+    const up = mk(sh, side*0.05, 0, 0);
+    const upMesh = mesh(up,new THREE.CapsuleGeometry(0.038,0.16,6,12),dress,side*0.11,0,0);
+    upMesh.rotation.z = Math.PI/2;
+    const lo = mk(up, side*0.24, 0, 0);
+    const loMesh = mesh(lo,new THREE.CapsuleGeometry(0.032,0.15,6,12),skin,side*0.10,0,0);
+    loMesh.rotation.z = Math.PI/2;
+    const hand = mk(lo, side*0.22, 0, 0);
+    mesh(hand,new THREE.SphereGeometry(0.042,14,10),skin,side*0.02,0,0);
+    return { sh, up, lo, hand };
+  }
+  const L = arm(1), R = arm(-1);
+  function leg(side){
+    const up = mk(hips, side*0.075, -0.06, 0);
+    mesh(up,new THREE.CapsuleGeometry(0.05,0.26,6,12),skin,0,-0.19,0);
+    const lo = mk(up,0,-0.40,0);
+    mesh(lo,new THREE.CapsuleGeometry(0.042,0.26,6,12),skin,0,-0.19,0);
+    mesh(lo,new THREE.BoxGeometry(0.07,0.045,0.16),
+      new THREE.MeshStandardMaterial({color:0xb5654d,roughness:0.8}),0,-0.42,0.035);
+    return { up, lo };
+  }
+  const legL = leg(1), legR = leg(-1);
+
+  return { group:g, height:1.62, rig:{
+    hips, spine, chest, neck, head,
+    leftShoulder:L.sh, leftUpperArm:L.up, leftLowerArm:L.lo, leftHand:L.hand,
+    rightShoulder:R.sh, rightUpperArm:R.up, rightLowerArm:R.lo, rightHand:R.hand,
+    leftUpperLeg:legL.up, leftLowerLeg:legL.lo, rightUpperLeg:legR.up, rightLowerLeg:legR.lo
+  }};
+}
+
+let placeholder = null;
+function showPlaceholder(){
+  clearAvatar();
+  placeholder = buildPlaceholder();
+  avatarRoot.add(placeholder.group);
+  rig = placeholder.rig; avatarHeight = placeholder.height; isPlaceholder = true;
+  restPose = basePose();
+}
+function clearAvatar(){
+  while (avatarRoot.children.length){
+    const c = avatarRoot.children[0];
+    avatarRoot.remove(c);
+    c.traverse(o=>{ if(o.geometry) o.geometry.dispose(); });
+  }
+  vrm = null; rig = {};
+}
+
+/* ---------- VRM読み込み ---------- */
+const loader = new GLTFLoader();
+loader.register(parser => new VRMLoaderPlugin(parser));
+
+async function loadVRM(buffer, name, fromSave){
+  const gltf = await loader.parseAsync(buffer, '');
+  const v = gltf.userData.vrm;
+  if (!v) throw new Error('VRMとして読み込めなかった');
+  clearAvatar();
+  placeholder = null;
+  VRMUtils.removeUnnecessaryVertices(gltf.scene);
+  VRMUtils.removeUnnecessaryJoints(gltf.scene);
+  if (v.meta && String(v.meta.metaVersion) === '0') v.scene.rotation.y = Math.PI; // VRM0は向きが逆
+  v.scene.traverse(o=>{ if(o.isMesh){ o.castShadow = true; o.frustumCulled = false; } });
+  avatarRoot.add(v.scene);
+  vrm = v; isPlaceholder = false;
+  rig = {};
+  BONES.forEach(b=>{
+    const n = v.humanoid && v.humanoid.getNormalizedBoneNode(b);
+    if (n) rig[b] = n;
+  });
+  restPose = basePose();
+  // 身長を測る
+  const box = new THREE.Box3().setFromObject(v.scene);
+  avatarHeight = Math.max(0.8, box.max.y - box.min.y);
+  if (v.lookAt) v.lookAt.target = lookTarget;
+  document.getElementById('avatarState').textContent =
+    '今の姿：' + (name || 'VRMアバター') + '（この端末内だけに保存してあるよ）';
+  document.getElementById('deleteBtn').disabled = false;
+  updateDiag();
+  if (!fromSave) doAction('wave', 'load');
+  return v;
+}
+
+/* ---------- IndexedDB（端末内保存） ---------- */
+function idb(){
+  return new Promise((res,rej)=>{
+    const r = indexedDB.open('kip-vrm-test', 1);
+    r.onupgradeneeded = ()=> r.result.createObjectStore('avatar');
+    r.onsuccess = ()=> res(r.result);
+    r.onerror = ()=> rej(r.error);
+  });
+}
+async function idbSet(val){
+  const db = await idb();
+  return new Promise((res,rej)=>{
+    const tx = db.transaction('avatar','readwrite');
+    tx.objectStore('avatar').put(val, 'vrm');
+    tx.oncomplete = res; tx.onerror = ()=>rej(tx.error);
+  });
+}
+async function idbGet(){
+  const db = await idb();
+  return new Promise((res,rej)=>{
+    const rq = db.transaction('avatar').objectStore('avatar').get('vrm');
+    rq.onsuccess = ()=>res(rq.result || null);
+    rq.onerror = ()=>rej(rq.error);
+  });
+}
+async function idbDel(){
+  const db = await idb();
+  return new Promise((res,rej)=>{
+    const tx = db.transaction('avatar','readwrite');
+    tx.objectStore('avatar').delete('vrm');
+    tx.oncomplete = res; tx.onerror = ()=>rej(tx.error);
+  });
+}
+
+async function handleFile(file){
+  if (!file) return;
+  try{
+    const buf = await file.arrayBuffer();
+    await loadVRM(buf, file.name, false);
+    try{ await idbSet({ name:file.name, buffer:buf }); }catch(e){ /* 保存できなくても遊べる */ }
+  }catch(e){
+    say('ごめんね、そのファイルは読み込めなかったみたい');
+    diagExtra = '読み込みエラー: ' + (e && e.message || e);
+    updateDiag();
+  }
+}
+
+/* ---------- 喋る（吹き出し＋音声＋口パク） ---------- */
+let voiceOn = true;
+let speakingUntil = 0;
+const bubble = document.getElementById('bubble');
+let bubbleTimer = 0;
+
+/* VR内吹き出し（キャンバス板） */
+const bubbleCanvas = document.createElement('canvas');
+bubbleCanvas.width = 1024; bubbleCanvas.height = 256;
+const bubbleTex = new THREE.CanvasTexture(bubbleCanvas);
+const bubbleSprite = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.15, 0.29),
+  new THREE.MeshBasicMaterial({ map:bubbleTex, transparent:true, depthTest:false }));
+bubbleSprite.renderOrder = 10;
+bubbleSprite.visible = false;
+scene.add(bubbleSprite);
+function drawBubble(text){
+  const c = bubbleCanvas.getContext('2d');
+  c.clearRect(0,0,1024,256);
+  c.fillStyle = 'rgba(255,255,255,0.95)';
+  c.strokeStyle = '#e8cdbd'; c.lineWidth = 6;
+  const r = 48;
+  c.beginPath();
+  c.roundRect(8,8,1008,240,r); c.fill(); c.stroke();
+  c.fillStyle = '#4a3a34';
+  c.font = 'bold 54px "Hiragino Sans","Noto Sans JP",sans-serif';
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  // 簡易折り返し（最大2行）
+  const lines = [];
+  let line = '';
+  for (const ch of text){
+    if (c.measureText(line+ch).width > 920 && line){ lines.push(line); line = ch; }
+    else line += ch;
+  }
+  if (line) lines.push(line);
+  const shown = lines.slice(0,2);
+  shown.forEach((l,i)=> c.fillText(l, 512, 128 + (i-(shown.length-1)/2)*66));
+  bubbleTex.needsUpdate = true;
+}
+
+function jaVoice(){
+  if (!('speechSynthesis' in window)) return null;
+  const vs = speechSynthesis.getVoices().filter(v=>v.lang && v.lang.startsWith('ja'));
+  if (!vs.length) return null;
+  return vs.find(v=>/female|woman|kyoko|haruka|nanami|ayumi|sayaka|mizuki/i.test(v.name)) || vs[0];
+}
+if ('speechSynthesis' in window) speechSynthesis.getVoices();
+
+function say(text){
+  const p = persona();
+  bubble.textContent = text;
+  bubble.classList.add('show');
+  drawBubble(text);
+  bubbleSprite.visible = true;
+  const dur = Math.max(1.8, text.length * 0.16 / p.rate);
+  speakingUntil = clockTime + dur;
+  clearTimeout(bubbleTimer);
+  bubbleTimer = setTimeout(()=>{
+    bubble.classList.remove('show');
+    bubbleSprite.visible = false;
+  }, dur*1000 + 600);
+  if (voiceOn && 'speechSynthesis' in window){
+    try{
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ja-JP';
+      const v = jaVoice(); if (v) u.voice = v;
+      u.pitch = p.pitch; u.rate = p.rate;
+      u.onend = ()=>{ speakingUntil = Math.min(speakingUntil, clockTime + 0.15); };
+      speechSynthesis.speak(u);
+    }catch(e){ /* 声が出なくても表示で伝わる */ }
+  }
+}
+function sayLine(cat){ say(pick(persona().lines[cat] || persona().lines.idle)); }
+
+/* ---------- アクション（ポーズのキーフレーム） ---------- */
+/* ポーズは基本ポーズへの差分 [x,y,z]。ampは性格の動きの大きさ */
+const POSES = {
+  wave: [ // 右手を上げて振る
+    { t:0.00, pose:{} },
+    { t:0.18, pose:{ rightUpperArm:[0,0,-2.35], rightLowerArm:[0,0,-0.25], head:[0,0,0.14], chest:[0,0,0.05] }, expr:'happy' },
+    { t:0.85, pose:{ rightUpperArm:[0,0,-2.35], rightLowerArm:[0,0,0.35], head:[0,0,0.14] }, expr:'happy', wiggle:'rightLowerArm' },
+    { t:1.00, pose:{} }
+  ],
+  bow: [
+    { t:0.00, pose:{} },
+    { t:0.30, pose:{ spine:[0.42,0,0], chest:[0.30,0,0], head:[0.18,0,0],
+        leftUpperArm:[-0.55,0,0.25], rightUpperArm:[-0.55,0,-0.25],
+        leftLowerArm:[-0.2,-0.5,0], rightLowerArm:[-0.2,0.5,0] }, expr:'relaxed' },
+    { t:0.62, pose:{ spine:[0.42,0,0], chest:[0.30,0,0], head:[0.18,0,0],
+        leftUpperArm:[-0.55,0,0.25], rightUpperArm:[-0.55,0,-0.25],
+        leftLowerArm:[-0.2,-0.5,0], rightLowerArm:[-0.2,0.5,0] }, expr:'relaxed' },
+    { t:1.00, pose:{} }
+  ],
+  spin: [
+    { t:0.00, pose:{}, rootY:0 },
+    { t:0.15, pose:{ leftUpperArm:[0,0,0.95], rightUpperArm:[0,0,-0.95], head:[0,0,0.1] }, rootY:0, expr:'happy' },
+    { t:0.85, pose:{ leftUpperArm:[0,0,0.95], rightUpperArm:[0,0,-0.95], head:[0,0,0.1] }, rootY:Math.PI*2, expr:'happy' },
+    { t:1.00, pose:{}, rootY:Math.PI*2 }
+  ],
+  hop: [
+    { t:0.00, pose:{}, rootUp:0 },
+    { t:0.22, pose:{ spine:[0.16,0,0], leftUpperArm:[0.3,0,0.2], rightUpperArm:[0.3,0,-0.2],
+        leftUpperLeg:[-0.25,0,0], rightUpperLeg:[-0.25,0,0], leftLowerLeg:[0.4,0,0], rightLowerLeg:[0.4,0,0] }, rootUp:-0.05 },
+    { t:0.48, pose:{ leftUpperArm:[0,0,1.7], rightUpperArm:[0,0,-1.7], head:[-0.12,0,0],
+        leftUpperLeg:[0.18,0,0], rightUpperLeg:[0.18,0,0], leftLowerLeg:[0.25,0,0], rightLowerLeg:[0.25,0,0] }, rootUp:0.16, expr:'happy' },
+    { t:0.72, pose:{ leftUpperArm:[0,0,1.2], rightUpperArm:[0,0,-1.2] }, rootUp:0.02, expr:'happy' },
+    { t:1.00, pose:{}, rootUp:0 }
+  ],
+  shy: [ // 照れて頬に手
+    { t:0.00, pose:{} },
+    { t:0.25, pose:{ head:[0.16,0.22,0.20], spine:[0.08,0.1,0],
+        leftUpperArm:[-0.55,0,0.55], rightUpperArm:[-0.55,0,-0.55],
+        leftLowerArm:[-0.3,-2.15,0], rightLowerArm:[-0.3,2.15,0] }, expr:'relaxed' },
+    { t:0.78, pose:{ head:[0.16,-0.18,0.20], spine:[0.08,-0.08,0],
+        leftUpperArm:[-0.55,0,0.55], rightUpperArm:[-0.55,0,-0.55],
+        leftLowerArm:[-0.3,-2.15,0], rightLowerArm:[-0.3,2.15,0] }, expr:'relaxed' },
+    { t:1.00, pose:{} }
+  ],
+  clasp: [ // 両手を前で組む
+    { t:0.00, pose:{} },
+    { t:0.25, pose:{ head:[0.06,0,0.16], chest:[0.06,0,0],
+        leftUpperArm:[-0.62,0,0.30], rightUpperArm:[-0.62,0,-0.30],
+        leftLowerArm:[-0.25,-0.85,0], rightLowerArm:[-0.25,0.85,0] }, expr:'happy' },
+    { t:0.80, pose:{ head:[0.06,0,0.16], chest:[0.06,0,0],
+        leftUpperArm:[-0.62,0,0.30], rightUpperArm:[-0.62,0,-0.30],
+        leftLowerArm:[-0.25,-0.85,0], rightLowerArm:[-0.25,0.85,0] }, expr:'happy' },
+    { t:1.00, pose:{} }
+  ],
+  tilt: [ // 頭をかしげる
+    { t:0.00, pose:{} },
+    { t:0.30, pose:{ head:[0.04,0,0.30], chest:[0,0,0.08],
+        leftUpperArm:[-0.3,0,0.15], leftLowerArm:[-0.2,-0.7,0] } },
+    { t:0.75, pose:{ head:[0.04,0,0.30], chest:[0,0,0.08],
+        leftUpperArm:[-0.3,0,0.15], leftLowerArm:[-0.2,-0.7,0] } },
+    { t:1.00, pose:{} }
+  ],
+  touch: [ // 触られた反応（小さく跳ねて照れる）
+    { t:0.00, pose:{}, rootUp:0 },
+    { t:0.18, pose:{ head:[-0.10,0,0.12], leftUpperArm:[0,0,0.8], rightUpperArm:[0,0,-0.8] }, rootUp:0.06, expr:'surprised' },
+    { t:0.45, pose:{ head:[0.14,0.18,0.18],
+        leftUpperArm:[-0.55,0,0.55], rightUpperArm:[-0.55,0,-0.55],
+        leftLowerArm:[-0.3,-2.0,0], rightLowerArm:[-0.3,2.0,0] }, rootUp:0, expr:'relaxed' },
+    { t:0.85, pose:{ head:[0.14,-0.12,0.18],
+        leftUpperArm:[-0.55,0,0.55], rightUpperArm:[-0.55,0,-0.55],
+        leftLowerArm:[-0.3,-2.0,0], rightLowerArm:[-0.3,2.0,0] }, expr:'relaxed' },
+    { t:1.00, pose:{}, rootUp:0 }
+  ]
+};
+const ACTION_DUR = { wave:2.2, bow:2.0, spin:1.8, hop:1.3, shy:2.4, clasp:2.6, tilt:2.2, touch:1.8 };
+const ACTION_LABEL = { wave:'手を振る', bow:'おじぎ', spin:'くるっと回る', hop:'跳ねる', shy:'照れる', clasp:'お願い', tilt:'首かしげ' };
+
+let currentAction = null; // {name, start, dur}
+let exprTarget = {};      // 表情名 -> 目標値
+let nextIdleAt = 6;
+let clockTime = 0;
+
+function doAction(name, lineCat){
+  if (!POSES[name]) return;
+  const p = persona();
+  currentAction = { name, start:clockTime, dur:(ACTION_DUR[name]||2)/p.speed };
+  if (lineCat !== null) sayLine(lineCat || name);
+  nextIdleAt = clockTime + currentAction.dur + p.idleEvery[0] + Math.random()*(p.idleEvery[1]-p.idleEvery[0]);
+}
+
+const smooth = t => t*t*(3-2*t);
+function samplePose(name, k){ // k:0..1
+  const frames = POSES[name];
+  let a = frames[0], b = frames[frames.length-1];
+  for (let i=0;i<frames.length-1;i++){
+    if (k >= frames[i].t && k <= frames[i+1].t){ a = frames[i]; b = frames[i+1]; break; }
+  }
+  const span = Math.max(1e-5, b.t - a.t);
+  const f = smooth(THREE.MathUtils.clamp((k-a.t)/span, 0, 1));
+  const pose = {};
+  const keys = new Set([...Object.keys(a.pose||{}), ...Object.keys(b.pose||{})]);
+  keys.forEach(key=>{
+    const va = (a.pose||{})[key] || [0,0,0];
+    const vb = (b.pose||{})[key] || [0,0,0];
+    pose[key] = [0,1,2].map(i=> va[i] + (vb[i]-va[i])*f);
+  });
+  return {
+    pose,
+    rootY: (a.rootY||0) + ((b.rootY||0)-(a.rootY||0))*f,
+    rootUp: (a.rootUp||0) + ((b.rootUp||0)-(a.rootUp||0))*f,
+    expr: f < 0.5 ? a.expr : b.expr,
+    wiggle: b.wiggle || a.wiggle
+  };
+}
+
+/* ---------- 表情・まばたき・口パク ---------- */
+const lookTarget = new THREE.Object3D();
+scene.add(lookTarget);
+let nextBlinkAt = 2, blinkStart = -9;
+const exprNow = {};
+
+function setExpr(name, value){
+  if (vrm && vrm.expressionManager){
+    try{ vrm.expressionManager.setValue(name, value); }catch(e){}
+  }
+}
+function updateFace(dt){
+  // まばたき
+  if (clockTime >= nextBlinkAt){ blinkStart = clockTime; nextBlinkAt = clockTime + 1.8 + Math.random()*3.2; }
+  const bk = (clockTime - blinkStart) / 0.22;
+  const blink = bk >= 0 && bk <= 1 ? Math.sin(bk*Math.PI) : 0;
+  setExpr('blink', blink);
+  if (placeholder){
+    placeholder.group.traverse(o=>{
+      if (o.name==='eyeL' || o.name==='eyeR') o.scale.y = 1 - blink*0.85;
+    });
+  }
+  // 口パク
+  const speaking = clockTime < speakingUntil;
+  const mouth = speaking ? (0.35 + 0.55*Math.abs(Math.sin(clockTime*11)) * (0.6+0.4*Math.sin(clockTime*3.7))) : 0;
+  setExpr('aa', mouth);
+  setExpr('ih', speaking ? mouth*0.25 : 0);
+  if (placeholder){
+    placeholder.group.traverse(o=>{
+      if (o.name==='mouth') o.scale.y = 0.35 + mouth*1.1;
+    });
+  }
+  // 表情（なめらかに）
+  ['happy','relaxed','surprised','sad','angry'].forEach(n=>{
+    const target = exprTarget[n] || 0;
+    exprNow[n] = (exprNow[n]||0) + (target-(exprNow[n]||0)) * Math.min(1, dt*8);
+    setExpr(n, exprNow[n]);
+  });
+}
+
+/* ---------- 毎フレームの姿勢 ---------- */
+const camWorld = new THREE.Vector3();
+let faceYaw = 0;
+function updateAvatar(dt){
+  const p = persona();
+  const t = clockTime;
+  // 待機の揺れ（性格で大きさ・速さが変わる）
+  const sway = Math.sin(t*1.6*p.speed) * 0.035 * p.amp;
+  const breath = Math.sin(t*2.1*p.speed) * 0.02 * p.amp;
+  const bob = Math.abs(Math.sin(t*2.1*p.speed)) * 0.008 * p.amp;
+
+  let actionPose = {}, rootY = 0, rootUp = 0, wiggle = null;
+  exprTarget = {};
+  if (currentAction){
+    const k = (t - currentAction.start) / currentAction.dur;
+    if (k >= 1){ currentAction = null; }
+    else{
+      const s = samplePose(currentAction.name, k);
+      actionPose = s.pose; rootY = s.rootY * (currentAction.name==='spin' ? 1 : p.amp);
+      rootUp = s.rootUp * p.amp; wiggle = s.wiggle;
+      if (s.expr) exprTarget[s.expr] = 0.85;
+    }
+  }
+
+  // こちらを見る（頭）
+  camera.getWorldPosition(camWorld);
+  const toCam = Math.atan2(camWorld.x - avatarRoot.position.x, camWorld.z - avatarRoot.position.z);
+  let yawDiff = toCam - faceYaw;
+  while (yawDiff > Math.PI) yawDiff -= Math.PI*2;
+  while (yawDiff < -Math.PI) yawDiff += Math.PI*2;
+  if (!currentAction || currentAction.name !== 'spin'){
+    faceYaw += THREE.MathUtils.clamp(yawDiff, -dt*1.2, dt*1.2) * 0.7;
+  }
+  avatarRoot.rotation.y = faceYaw + rootY;
+  avatarRoot.position.y = bob + rootUp;
+
+  const headYaw = THREE.MathUtils.clamp(yawDiff*0.55, -0.55, 0.55);
+  const dist = camWorld.distanceTo(avatarRoot.position);
+  const headPitch = THREE.MathUtils.clamp(Math.atan2(camWorld.y - avatarHeight*0.92, Math.max(0.3,dist)) * -0.7, -0.3, 0.35);
+
+  for (const bone of BONES){
+    const node = rig[bone];
+    if (!node) continue;
+    const base = restPose[bone] || [0,0,0];
+    const add = actionPose[bone] || [0,0,0];
+    let x = base[0] + add[0]*p.amp;
+    let y = base[1] + add[1]*p.amp;
+    let z = base[2] + add[2]*p.amp;
+    if (bone==='hips'){ z += sway*0.5; y += sway*0.4; }
+    if (bone==='spine'){ z += sway*0.4; x += breath*0.4; }
+    if (bone==='chest'){ x += breath; z += sway*0.3; }
+    if (bone==='head'){ y += headYaw; x += headPitch; z += Math.sin(t*0.9*p.speed)*0.03*p.amp; }
+    if (bone==='leftUpperArm'){ z += Math.sin(t*1.6*p.speed+0.6)*0.03*p.amp; }
+    if (bone==='rightUpperArm'){ z -= Math.sin(t*1.6*p.speed+0.6)*0.03*p.amp; }
+    if (wiggle === bone){ z += Math.sin(t*10*p.speed)*0.4*p.amp; }
+    node.rotation.set(x, y, z);
+  }
+
+  // 視線ターゲットと吹き出し位置
+  lookTarget.position.copy(camWorld);
+  bubbleSprite.position.set(avatarRoot.position.x, avatarHeight + 0.32, avatarRoot.position.z);
+  bubbleSprite.lookAt(camWorld.x, bubbleSprite.position.y, camWorld.z);
+
+  updateFace(dt);
+  if (vrm) vrm.update(dt);
+
+  // 待機アクションと独り言
+  if (!currentAction && t >= nextIdleAt){
+    const act = pick(p.idleActions);
+    if (Math.random() < 0.55) doAction(act, null), sayLine('idle');
+    else doAction(act, act);
+  }
+}
+
+/* ---------- VRボタン板 ---------- */
+const vrPanel = new THREE.Group();
+vrPanel.position.set(-1.05, 1.35, -1.15);
+vrPanel.rotation.y = 0.5;
+scene.add(vrPanel);
+const vrButtons = [];
+function makeVrButton(label, x, y, onPick){
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128;
+  const c = cv.getContext('2d');
+  c.fillStyle = 'rgba(255,247,240,0.95)'; c.strokeStyle = '#e0bda6'; c.lineWidth = 6;
+  c.beginPath(); c.roundRect(6,6,500,116,40); c.fill(); c.stroke();
+  c.fillStyle = '#5a4034'; c.font = 'bold 52px "Hiragino Sans","Noto Sans JP",sans-serif';
+  c.textAlign='center'; c.textBaseline='middle';
+  c.fillText(label, 256, 68);
+  const tex = new THREE.CanvasTexture(cv);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.42,0.105),
+    new THREE.MeshBasicMaterial({ map:tex, transparent:true }));
+  m.position.set(x,y,0);
+  m.userData.onPick = onPick;
+  vrPanel.add(m); vrButtons.push(m);
+  return m;
+}
+{
+  const acts = Object.keys(ACTION_LABEL);
+  acts.forEach((a,i)=>{
+    makeVrButton(ACTION_LABEL[a], (i%2)*0.46-0.23, 0.34-Math.floor(i/2)*0.13, ()=>doAction(a));
+  });
+  Object.keys(PERSONAS).forEach((k,i)=>{
+    makeVrButton(PERSONAS[k].name.replace('系','').replace('（明るい）',''), (i%2)*0.46-0.23, -0.28-Math.floor(i/2)*0.13,
+      ()=>setPersona(k));
+  });
+  vrPanel.visible = false;
+}
+
+/* ---------- コントローラー・触る ---------- */
+const raycaster = new THREE.Raycaster();
+const tmpM = new THREE.Matrix4();
+let lastTouchAt = -9;
+function touchReaction(){
+  if (clockTime - lastTouchAt < 1.2) return;
+  lastTouchAt = clockTime;
+  doAction('touch', 'touch');
+}
+const controllers = [];
+for (let i=0;i<2;i++){
+  const ctrl = renderer.xr.getController(i);
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-3)]),
+    new THREE.LineBasicMaterial({ color:0xf2a65a, transparent:true, opacity:0.7 }));
+  ctrl.add(line);
+  dolly.add(ctrl);
+  ctrl.addEventListener('selectstart', ()=>{
+    tmpM.identity().extractRotation(ctrl.matrixWorld);
+    raycaster.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
+    raycaster.ray.direction.set(0,0,-1).applyMatrix4(tmpM);
+    const hitsBtn = raycaster.intersectObjects(vrButtons.filter(b=>vrPanel.visible), false);
+    if (hitsBtn.length){ hitsBtn[0].object.userData.onPick(); return; }
+    const hits = raycaster.intersectObject(avatarRoot, true);
+    if (hits.length) touchReaction();
+  });
+  controllers.push(ctrl);
+}
+const ctrlWorld = new THREE.Vector3();
+function checkProximity(){
+  if (!renderer.xr.isPresenting) return;
+  for (const ctrl of controllers){
+    ctrl.getWorldPosition(ctrlWorld);
+    const d = Math.hypot(ctrlWorld.x-avatarRoot.position.x, ctrlWorld.z-avatarRoot.position.z);
+    if (d < 0.55 && ctrlWorld.y > 0.5 && ctrlWorld.y < avatarHeight+0.2) touchReaction();
+  }
+}
+
+/* 通常画面クリック */
+let downAt = null;
+renderer.domElement.addEventListener('pointerdown', e=>{ downAt = [e.clientX, e.clientY, performance.now()]; });
+renderer.domElement.addEventListener('pointerup', e=>{
+  if (!downAt) return;
+  const moved = Math.hypot(e.clientX-downAt[0], e.clientY-downAt[1]);
+  const dtms = performance.now()-downAt[2];
+  downAt = null;
+  if (moved > 6 || dtms > 400) return;
+  const nd = new THREE.Vector2((e.clientX/innerWidth)*2-1, -(e.clientY/innerHeight)*2+1);
+  raycaster.setFromCamera(nd, camera);
+  if (raycaster.intersectObject(avatarRoot, true).length) touchReaction();
+});
+
+/* ---------- UI ---------- */
+function setPersona(key){
+  if (!PERSONAS[key]) return;
+  personaKey = key;
+  localStorage.setItem('kip-vrm-persona', key);
+  document.querySelectorAll('#personaRow button').forEach(b=>
+    b.classList.toggle('sel', b.dataset.key === key));
+  doAction('tilt', 'greet');
+  updateDiag();
+}
+{
+  const row = document.getElementById('personaRow');
+  Object.keys(PERSONAS).forEach(k=>{
+    const b = document.createElement('button');
+    b.textContent = PERSONAS[k].name; b.dataset.key = k;
+    if (k === personaKey) b.classList.add('sel');
+    b.onclick = ()=>setPersona(k);
+    row.appendChild(b);
+  });
+  const arow = document.getElementById('actionRow');
+  Object.keys(ACTION_LABEL).forEach(a=>{
+    const b = document.createElement('button');
+    b.textContent = ACTION_LABEL[a];
+    b.onclick = ()=>doAction(a);
+    arow.appendChild(b);
+  });
+}
+const fileInput = document.getElementById('file');
+document.getElementById('loadBtn').onclick = ()=>fileInput.click();
+fileInput.addEventListener('change', ()=>{ handleFile(fileInput.files[0]); fileInput.value=''; });
+document.getElementById('deleteBtn').onclick = async ()=>{
+  try{ await idbDel(); }catch(e){}
+  showPlaceholder();
+  document.getElementById('deleteBtn').disabled = true;
+  document.getElementById('avatarState').textContent = '保存したアバターを消したよ。今は仮の姿だよ。';
+  say('仮の姿に戻ったよ、モコ');
+  updateDiag();
+};
+const voiceBtn = document.getElementById('voiceBtn');
+voiceBtn.onclick = ()=>{
+  voiceOn = !voiceOn;
+  voiceBtn.textContent = voiceOn ? '声：オン' : '声：オフ';
+  voiceBtn.classList.toggle('sel', voiceOn);
+  if (!voiceOn && 'speechSynthesis' in window) speechSynthesis.cancel();
+};
+
+/* ドラッグ&ドロップ */
+const drop = document.getElementById('drop');
+addEventListener('dragenter', e=>{ e.preventDefault(); drop.classList.add('show'); });
+addEventListener('dragover', e=>e.preventDefault());
+addEventListener('dragleave', e=>{ if (!e.relatedTarget) drop.classList.remove('show'); });
+addEventListener('drop', e=>{
+  e.preventDefault(); drop.classList.remove('show');
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  handleFile(f);
+});
+
+/* ---------- VR入室 ---------- */
+const vrBtn = document.getElementById('vrBtn');
+let diagExtra = '';
+async function checkXR(){
+  if (!navigator.xr) return 'このブラウザはVR非対応';
+  try{
+    const ok = await navigator.xr.isSessionSupported('immersive-vr');
+    return ok ? 'VR対応（入れるよ）' : 'VR非対応の端末';
+  }catch(e){ return 'VR確認エラー'; }
+}
+vrBtn.onclick = async ()=>{
+  if (!navigator.xr){ say('このブラウザではVRに入れないみたい'); return; }
+  try{
+    const session = await navigator.xr.requestSession('immersive-vr', {
+      optionalFeatures:['local-floor','bounded-floor','hand-tracking']
+    });
+    await renderer.xr.setSession(session);
+  }catch(e){
+    diagExtra = 'VR入室エラー: ' + (e && e.message || e);
+    updateDiag();
+    say('ごめんね、VRに入れなかったみたい');
+  }
+};
+renderer.xr.addEventListener('sessionstart', ()=>{
+  controls.enabled = false;
+  camera.position.set(0,0,0); camera.quaternion.identity();
+  vrPanel.visible = true;
+  avatarRoot.position.set(0,0,-1.5);
+  doAction('wave', 'vr');
+  updateDiag();
+});
+renderer.xr.addEventListener('sessionend', ()=>{
+  controls.enabled = true;
+  camera.position.set(0,1.45,2.6);
+  vrPanel.visible = false;
+  avatarRoot.position.set(0,0,0);
+  updateDiag();
+});
+
+/* ---------- 診断 ---------- */
+const diag = document.getElementById('diag');
+document.getElementById('diagClose').onclick = ()=>{ diag.style.display='none'; };
+let xrState = '確認中';
+checkXR().then(s=>{ xrState = s; updateDiag(); });
+function updateDiag(){
+  const bones = Object.keys(rig).length;
+  const v = jaVoice();
+  document.getElementById('diagBody').textContent =
+    '診断\n' +
+    '姿: ' + (isPlaceholder ? '仮の姿' : 'VRM' + (vrm && vrm.meta ? ' ' + vrm.meta.metaVersion : '')) + '\n' +
+    'ボーン: ' + bones + '/' + BONES.length + '\n' +
+    '身長: ' + avatarHeight.toFixed(2) + 'm\n' +
+    '性格: ' + persona().name + '\n' +
+    '声: ' + (v ? v.name : '日本語の声なし（表示のみ）') + '\n' +
+    'VR: ' + xrState + (renderer.xr.isPresenting ? '（入室中）' : '') + '\n' +
+    'アバター保存: 端末内のみ・外部送信なし' +
+    (diagExtra ? '\n' + diagExtra : '');
+}
+
+/* ---------- 起動 ---------- */
+showPlaceholder();
+updateDiag();
+(async ()=>{
+  try{
+    const saved = await idbGet();
+    if (saved && saved.buffer){
+      await loadVRM(saved.buffer, saved.name, true);
+      setTimeout(()=>doAction('wave','greet'), 600);
+      return;
+    }
+  }catch(e){ /* 保存が無ければ仮の姿 */ }
+  setTimeout(()=>doAction('wave','greet'), 600);
+})();
+
+addEventListener('resize', ()=>{
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(()=>{
+  const dt = Math.min(clock.getDelta(), 0.05);
+  clockTime += dt;
+  if (!renderer.xr.isPresenting) controls.update();
+  updateAvatar(dt);
+  checkProximity();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
